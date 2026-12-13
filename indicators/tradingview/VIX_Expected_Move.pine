@@ -1,0 +1,94 @@
+// Released under the Mozilla Public License 2.0 - see https://mozilla.org/MPL/2.0/
+// VIX Expected Daily Move ("Rule of 16")
+//
+// The VIX is the market's expected ANNUALIZED volatility of the S&P 500, in %.
+// Dividing by sqrt(252 trading days) ~= 15.87 (often rounded to 16) converts it
+// to the expected 1-standard-deviation DAILY move in %.
+//   Example: VIX = 16  ->  16 / 16 = 1.00% expected daily move
+// Statistically the S&P 500 should stay inside the 1 SD band on ~68% of days
+// and inside the 2 SD band on ~95% of days.
+//
+// The VIX used for each day is the PRIOR day's close, so the bands are fixed
+// from the first bar of the session and never repaint.
+
+//@version=6
+indicator("VIX Expected Daily Move", shorttitle="VIX EM", overlay=true)
+
+// === INPUTS ===
+grpCalc = "Expected Move Settings"
+vixSymbol  = input.symbol("TVC:VIX", "Volatility Index", group=grpCalc, tooltip="TVC:VIX or CBOE:VIX for the S&P 500. Use TVC:VXN for the Nasdaq 100.")
+divisor    = input.float(15.87, "Divisor", minval=1.0, step=0.01, group=grpCalc, tooltip="sqrt(252) = 15.87. Many traders round it to 16.")
+anchorMode = input.string("Daily Open", "Anchor", options=["Daily Open", "Previous Close"], group=grpCalc, tooltip="Price the bands are centered on.")
+
+grpBands = "Bands"
+mult1     = input.float(1.0, "Band 1 Multiplier (SD)", minval=0.1, step=0.25, group=grpBands)
+showBand2 = input.bool(true, "Show Band 2", group=grpBands)
+mult2     = input.float(2.0, "Band 2 Multiplier (SD)", minval=0.1, step=0.25, group=grpBands)
+showHalf  = input.bool(false, "Show Half Band (0.5 x Band 1)", group=grpBands)
+
+grpDisplay = "Display Options"
+showAnchor = input.bool(true, "Show Anchor Line", group=grpDisplay)
+showFill   = input.bool(true, "Fill Band 1", group=grpDisplay)
+showTable  = input.bool(true, "Show Info Table", group=grpDisplay)
+tablePos   = input.string("Top Right", "Table Position", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group=grpDisplay)
+
+grpColors = "Colors"
+colAnchor = input.color(color.gray, "Anchor", group=grpColors)
+colBand1  = input.color(#2962FF, "Band 1", group=grpColors)
+colBand2  = input.color(#FF6D00, "Band 2", group=grpColors)
+colHalf   = input.color(#9E9E9EB3, "Half Band", group=grpColors)
+
+// === DATA (non-repainting: prior completed daily values) ===
+vixPrev    = request.security(vixSymbol, "D", close[1], lookahead=barmerge.lookahead_on)
+dailyOpen  = request.security(syminfo.tickerid, "D", open, lookahead=barmerge.lookahead_on)
+prevClose  = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+
+// === CALCULATIONS ===
+anchor     = anchorMode == "Daily Open" ? dailyOpen : prevClose
+emPct      = vixPrev / divisor                 // expected 1 SD daily move, in %
+emPts      = anchor * emPct / 100.0            // expected 1 SD daily move, in points
+
+upper1 = anchor + emPts * mult1
+lower1 = anchor - emPts * mult1
+upper2 = anchor + emPts * mult2
+lower2 = anchor - emPts * mult2
+upperH = anchor + emPts * mult1 * 0.5
+lowerH = anchor - emPts * mult1 * 0.5
+
+// === PLOTS ===
+plot(showAnchor ? anchor : na, "Anchor", color=colAnchor, style=plot.style_stepline, linewidth=1)
+pU1 = plot(upper1, "Upper Band 1", color=colBand1, style=plot.style_stepline, linewidth=2)
+pL1 = plot(lower1, "Lower Band 1", color=colBand1, style=plot.style_stepline, linewidth=2)
+fill(pU1, pL1, color=showFill ? color.new(colBand1, 92) : na, title="Band 1 Fill")
+plot(showBand2 ? upper2 : na, "Upper Band 2", color=colBand2, style=plot.style_stepline, linewidth=1)
+plot(showBand2 ? lower2 : na, "Lower Band 2", color=colBand2, style=plot.style_stepline, linewidth=1)
+plot(showHalf ? upperH : na, "Upper Half Band", color=colHalf, style=plot.style_stepline, linewidth=1)
+plot(showHalf ? lowerH : na, "Lower Half Band", color=colHalf, style=plot.style_stepline, linewidth=1)
+
+// === ALERTS ===
+alertcondition(ta.crossover(high, upper1), "Price crossed Upper Band 1", "{{ticker}} reached the VIX expected move upper band")
+alertcondition(ta.crossunder(low, lower1), "Price crossed Lower Band 1", "{{ticker}} reached the VIX expected move lower band")
+
+// === INFO TABLE ===
+tblPosition = switch tablePos
+    "Top Left"     => position.top_left
+    "Bottom Right" => position.bottom_right
+    "Bottom Left"  => position.bottom_left
+    => position.top_right
+
+var table info = table.new(tblPosition, 2, 6, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.new(color.gray, 60))
+
+if showTable and barstate.islast
+    txt = color.white
+    table.cell(info, 0, 0, "VIX (prev close)", text_color=txt, text_halign=text.align_left)
+    table.cell(info, 1, 0, str.tostring(vixPrev, "#.##"), text_color=txt)
+    table.cell(info, 0, 1, "Divisor", text_color=txt, text_halign=text.align_left)
+    table.cell(info, 1, 1, str.tostring(divisor, "#.##"), text_color=txt)
+    table.cell(info, 0, 2, "Expected Move %", text_color=txt, text_halign=text.align_left)
+    table.cell(info, 1, 2, str.tostring(emPct, "#.##") + "%", text_color=txt)
+    table.cell(info, 0, 3, "Expected Move pts", text_color=txt, text_halign=text.align_left)
+    table.cell(info, 1, 3, str.tostring(emPts, format.mintick), text_color=txt)
+    table.cell(info, 0, 4, "Upper (" + str.tostring(mult1) + " SD)", text_color=colBand1, text_halign=text.align_left)
+    table.cell(info, 1, 4, str.tostring(upper1, format.mintick), text_color=colBand1)
+    table.cell(info, 0, 5, "Lower (" + str.tostring(mult1) + " SD)", text_color=colBand1, text_halign=text.align_left)
+    table.cell(info, 1, 5, str.tostring(lower1, format.mintick), text_color=colBand1)
